@@ -1,0 +1,6 @@
+{
+  "name": "Leiteria & Cia - Vitrine de Leites",
+  "description": "Vitrine moderna e interativa de leites especiais, produtos da fazenda, comparador nutricional e catálogo digital para laticínios.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
