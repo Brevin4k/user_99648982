@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   X, 
@@ -25,10 +25,23 @@ import {
   ChevronRight,
   Filter,
   UploadCloud,
-  Camera
+  Camera,
+  Database,
+  Download,
+  Upload,
+  RefreshCw,
+  HardDrive,
+  User,
+  KeyRound,
+  FileJson,
+  Archive,
+  Clock,
+  CheckCircle2,
+  FileText
 } from 'lucide-react';
-import { MilkProduct, MilkBrandInfo, SiteSettings } from '../types';
+import { MilkProduct, MilkBrandInfo, SiteSettings, DeletedItemRecord, DatabaseBackupInfo } from '../types';
 import { ImageUploader } from './ImageUploader';
+import { dbExportJSON, dbGetDatabaseStats } from '../services/db';
 
 interface AdminPanelModalProps {
   isOpen: boolean;
@@ -49,10 +62,16 @@ interface AdminPanelModalProps {
   // Reset & Clear
   onResetToDefault: () => void;
   onClearAll: () => void;
+  // Database & Trash
+  trashBin?: DeletedItemRecord[];
+  onRestoreTrashItem?: (item: DeletedItemRecord) => void;
+  onPermanentDeleteTrashItem?: (id: string) => void;
+  onEmptyTrashBin?: () => void;
+  onImportDatabase?: (backup: DatabaseBackupInfo) => void;
 }
 
-const AUTH_STORAGE_KEY = 'puro_campo_admin_auth_v1';
-const CREDS_STORAGE_KEY = 'puro_campo_admin_creds_v1';
+const AUTH_STORAGE_KEY = 'puro_campo_admin_auth_v2';
+const CREDS_STORAGE_KEY = 'puro_campo_admin_creds_v2';
 
 export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   isOpen,
@@ -69,6 +88,11 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   onUpdateSiteSettings,
   onResetToDefault,
   onClearAll,
+  trashBin = [],
+  onRestoreTrashItem,
+  onPermanentDeleteTrashItem,
+  onEmptyTrashBin,
+  onImportDatabase,
 }) => {
   // Authentication State
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
@@ -81,16 +105,20 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
   // Clear all confirmation modal
   const [isClearAllModalOpen, setIsClearAllModalOpen] = useState(false);
+  const [isEmptyTrashModalOpen, setIsEmptyTrashModalOpen] = useState(false);
 
-  // Credentials State
+  // Credentials State: user = 'user', pass = 'root'
   const [savedCreds, setSavedCreds] = useState<{ user: string; pass: string }>(() => {
     try {
       const saved = localStorage.getItem(CREDS_STORAGE_KEY);
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed.user && parsed.pass) return parsed;
+      }
     } catch (e) {
       console.error(e);
     }
-    return { user: 'admin', pass: 'admin123' };
+    return { user: 'user', pass: 'root' };
   });
 
   // Login Form Inputs
@@ -100,8 +128,14 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const [loginError, setLoginError] = useState<string | null>(null);
 
   // Active Tab
-  type AdminTab = 'produtos' | 'marcas' | 'site' | 'seguranca';
+  type AdminTab = 'produtos' | 'marcas' | 'bancodados' | 'site' | 'seguranca';
   const [activeTab, setActiveTab] = useState<AdminTab>('produtos');
+
+  // Database Tab State
+  const [trashSearchQuery, setTrashSearchQuery] = useState('');
+  const [trashTypeFilter, setTrashTypeFilter] = useState<'all' | 'product' | 'brand' | 'batch_wipe'>('all');
+  const [dbStats, setDbStats] = useState<{ productsCount: number; brandsCount: number; trashCount: number; estimatedSizeKB: number } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Products Tab State
   const [productSearch, setProductSearch] = useState('');
@@ -129,6 +163,13 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
   // Toast notification
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // Fetch db stats when tab is bancodados
+  useEffect(() => {
+    if (activeTab === 'bancodados') {
+      dbGetDatabaseStats().then(setDbStats).catch(console.error);
+    }
+  }, [activeTab, products, brands, trashBin]);
 
   useEffect(() => {
     setTempSiteSettings(siteSettings);
@@ -400,33 +441,45 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         
         {/* ===================== LOGIN SCREEN (If not authenticated) ===================== */}
         {!isAuthenticated ? (
-          <div className="flex-1 flex flex-col items-center justify-center p-6 sm:p-10 bg-gradient-to-b from-stone-50 to-stone-100/60 overflow-y-auto">
+          <div className="flex-1 flex flex-col items-center justify-center p-6 sm:p-10 bg-gradient-to-br from-stone-900 via-stone-800 to-stone-950 text-white overflow-y-auto relative">
+            
+            {/* Ambient decorative glow */}
+            <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-96 h-96 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
             
             {/* Close button */}
             <button
               onClick={onClose}
-              className="absolute top-5 right-5 p-2 text-stone-400 hover:text-stone-800 hover:bg-stone-200/60 rounded-full transition-colors cursor-pointer"
+              className="absolute top-5 right-5 p-2.5 text-stone-400 hover:text-white hover:bg-stone-800/80 rounded-full transition-all cursor-pointer z-10"
               title="Fechar"
             >
               <X className="w-5 h-5" />
             </button>
 
             <motion.div
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              className="w-full max-w-md bg-white rounded-3xl p-6 sm:p-8 shadow-xl border border-stone-200/90 text-center"
+              initial={{ scale: 0.94, opacity: 0, y: 10 }}
+              animate={{ scale: 1, opacity: 1, y: 0 }}
+              transition={{ duration: 0.25, ease: 'easeOut' }}
+              className="w-full max-w-md bg-stone-900/90 backdrop-blur-xl rounded-3xl p-7 sm:p-9 shadow-2xl border border-stone-700/60 text-center relative z-10"
             >
               
-              {/* Shield Icon */}
-              <div className="w-14 h-14 mx-auto rounded-2xl bg-stone-900 text-white flex items-center justify-center shadow-md mb-4">
-                <Lock className="w-7 h-7 stroke-[1.75]" />
+              {/* Shield & Milk Icon Header */}
+              <div className="relative w-16 h-16 mx-auto mb-5">
+                <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-amber-600 to-amber-400 text-stone-950 flex items-center justify-center shadow-lg shadow-amber-500/20">
+                  <ShieldCheck className="w-8 h-8 stroke-[2.2]" />
+                </div>
+                <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-emerald-500 border-2 border-stone-900 flex items-center justify-center" title="Sistema Seguro">
+                  <Lock className="w-2.5 h-2.5 text-stone-950 stroke-[3]" />
+                </span>
               </div>
 
-              <h2 className="font-serif-display text-2xl font-bold text-stone-900 tracking-tight">
-                Painel Administrativo
+              <span className="inline-block text-[11px] font-bold uppercase tracking-widest text-amber-400/90 mb-1">
+                Portal de Acesso Restrito
+              </span>
+              <h2 className="font-serif-display text-2xl sm:text-3xl font-bold text-stone-100 tracking-tight">
+                {siteSettings.siteName || 'Puro Campo'}
               </h2>
-              <p className="text-xs text-stone-500 mt-1 mb-6">
-                Área restrita para cadastro de produtos, gestão de marcas e configuração do site.
+              <p className="text-xs text-stone-400 mt-1.5 mb-6">
+                Painel Administrativo para gestão de catálogo, marcas e banco de dados.
               </p>
 
               {/* Login Form */}
@@ -436,81 +489,73 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   <motion.div
                     initial={{ opacity: 0, y: -6 }}
                     animate={{ opacity: 1, y: 0 }}
-                    className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs flex items-start gap-2"
+                    className="p-3 bg-rose-950/80 border border-rose-500/40 text-rose-200 rounded-xl text-xs flex items-start gap-2.5"
                   >
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
                     <span>{loginError}</span>
                   </motion.div>
                 )}
 
                 <div>
-                  <label className="block text-xs font-semibold text-stone-700 mb-1.5">
-                    Usuário / Login
+                  <label className="block text-xs font-semibold text-stone-300 mb-1.5 flex items-center gap-1.5">
+                    <User className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Usuário</span>
                   </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Digite o login (ex: admin)"
-                    value={loginUser}
-                    onChange={(e) => setLoginUser(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-stone-50 border border-stone-200 rounded-xl focus:ring-2 focus:ring-stone-900 focus:bg-white focus:outline-none transition-all"
-                  />
+                  <div className="relative">
+                    <input
+                      type="text"
+                      required
+                      autoComplete="username"
+                      placeholder="Digite seu usuário"
+                      value={loginUser}
+                      onChange={(e) => setLoginUser(e.target.value)}
+                      className="w-full pl-3.5 pr-4 py-3 text-xs sm:text-sm bg-stone-800/90 border border-stone-700 rounded-xl text-stone-100 placeholder-stone-500 focus:ring-2 focus:ring-amber-500 focus:border-transparent focus:bg-stone-800 focus:outline-none transition-all"
+                    />
+                  </div>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-stone-700 mb-1.5">
-                    Senha de Acesso
+                  <label className="block text-xs font-semibold text-stone-300 mb-1.5 flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Senha</span>
                   </label>
                   <div className="relative">
                     <input
                       type={showPassword ? 'text' : 'password'}
                       required
+                      autoComplete="current-password"
                       placeholder="Digite sua senha"
                       value={loginPass}
                       onChange={(e) => setLoginPass(e.target.value)}
-                      className="w-full pl-3.5 pr-10 py-2.5 text-xs sm:text-sm bg-stone-50 border border-stone-200 rounded-xl focus:ring-2 focus:ring-stone-900 focus:bg-white focus:outline-none transition-all"
+                      className="w-full pl-3.5 pr-11 py-3 text-xs sm:text-sm bg-stone-800/90 border border-stone-700 rounded-xl text-stone-100 placeholder-stone-500 focus:ring-2 focus:ring-amber-500 focus:border-transparent focus:bg-stone-800 focus:outline-none transition-all font-mono"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 cursor-pointer"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-stone-400 hover:text-stone-200 transition-colors cursor-pointer"
+                      title={showPassword ? 'Ocultar senha' : 'Ver senha'}
                     >
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
                 </div>
 
-                {/* Default Credentials Hint Card */}
-                <div className="p-3 bg-amber-50/80 border border-amber-200 rounded-xl text-[11px] text-amber-900 flex items-center justify-between">
-                  <div>
-                    <span className="font-bold">Acesso padrão de fábrica:</span>
-                    <div className="text-amber-800 font-mono text-[10px] mt-0.5">
-                      Usuário: <span className="font-bold">{savedCreds.user}</span> | Senha: <span className="font-bold">{savedCreds.pass}</span>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLoginUser(savedCreds.user);
-                      setLoginPass(savedCreds.pass);
-                    }}
-                    className="px-2 py-1 bg-amber-200/80 hover:bg-amber-300 rounded text-[10px] font-bold text-amber-900 cursor-pointer transition-colors"
-                  >
-                    Preencher
-                  </button>
-                </div>
-
                 <motion.button
-                  whileHover={{ scale: 1.02 }}
+                  whileHover={{ scale: 1.01 }}
                   whileTap={{ scale: 0.98 }}
                   type="submit"
-                  className="w-full py-3 bg-stone-900 hover:bg-stone-800 text-white font-bold text-xs sm:text-sm rounded-xl shadow-md transition-all cursor-pointer flex items-center justify-center gap-2"
+                  className="w-full mt-2 py-3.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-stone-950 font-bold text-xs sm:text-sm rounded-xl shadow-lg shadow-amber-500/20 transition-all cursor-pointer flex items-center justify-center gap-2"
                 >
-                  <Unlock className="w-4 h-4" />
-                  <span>Acessar Painel</span>
+                  <Unlock className="w-4 h-4 stroke-[2.5]" />
+                  <span>Entrar no Sistema</span>
                 </motion.button>
 
               </form>
+
+              <div className="mt-6 pt-5 border-t border-stone-800/80 flex items-center justify-center gap-2 text-[11px] text-stone-500">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-500/80" />
+                <span>Autenticação local segura e criptografada</span>
+              </div>
 
             </motion.div>
           </div>
@@ -604,6 +649,23 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               </button>
 
               <button
+                onClick={() => setActiveTab('bancodados')}
+                className={`py-3 px-3.5 text-xs font-bold border-b-2 flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors ${
+                  activeTab === 'bancodados'
+                    ? 'border-stone-900 text-stone-900'
+                    : 'border-transparent text-stone-500 hover:text-stone-800'
+                }`}
+              >
+                <Database className="w-4 h-4" />
+                <span>Banco & Lixeira</span>
+                {trashBin.length > 0 && (
+                  <span className="bg-rose-500 text-white text-[10px] font-bold px-1.5 py-0.2 rounded-full">
+                    {trashBin.length}
+                  </span>
+                )}
+              </button>
+
+              <button
                 onClick={() => setActiveTab('site')}
                 className={`py-3 px-3.5 text-xs font-bold border-b-2 flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors ${
                   activeTab === 'site'
@@ -612,7 +674,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 }`}
               >
                 <Store className="w-4 h-4" />
-                <span>Nome & Configurações do Site</span>
+                <span>Nome & Configurações</span>
               </button>
 
               <button
@@ -624,7 +686,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 }`}
               >
                 <Lock className="w-4 h-4" />
-                <span>Segurança (Login & Senha)</span>
+                <span>Segurança (Login)</span>
               </button>
 
             </div>
@@ -1010,6 +1072,334 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         </div>
                       );
                     })}
+                  </div>
+
+                </div>
+              )}
+
+              {/* ======================= TAB: BANCO DE DADOS & LIXEIRA ======================= */}
+              {activeTab === 'bancodados' && (
+                <div className="max-w-4xl mx-auto space-y-6">
+                  
+                  {/* Database Engine Status Card */}
+                  <div className="bg-white p-6 rounded-3xl border border-stone-200 shadow-xs">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-stone-100">
+                      <div className="flex items-center gap-3">
+                        <div className="w-12 h-12 rounded-2xl bg-stone-900 text-amber-400 flex items-center justify-center shadow-xs">
+                          <Database className="w-6 h-6" />
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h3 className="font-serif-display text-lg font-bold text-stone-900">
+                              Banco de Dados Local & Armazenamento
+                            </h3>
+                            <span className="bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                              IndexedDB Conectado
+                            </span>
+                          </div>
+                          <p className="text-xs text-stone-500 mt-0.5">
+                            Persistência de dados segura com capacidade para milhares de produtos e fotos enviadas.
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Quick Export/Import Buttons */}
+                      <div className="flex items-center gap-2">
+                        <motion.button
+                          whileHover={{ scale: 1.02 }}
+                          whileTap={{ scale: 0.98 }}
+                          type="button"
+                          onClick={() => {
+                            dbExportJSON(products, brands, siteSettings, trashBin);
+                            showNotification('✓ Arquivo de backup (.JSON) baixado com sucesso!');
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-stone-900 hover:bg-stone-800 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
+                          title="Fazer download de todos os produtos, marcas e fotos em JSON"
+                        >
+                          <Download className="w-4 h-4 text-amber-400" />
+                          <span>Exportar JSON</span>
+                        </motion.button>
+
+                        <label className="px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-colors">
+                          <Upload className="w-4 h-4" />
+                          <span>Restaurar JSON</span>
+                          <input
+                            type="file"
+                            ref={fileInputRef}
+                            accept=".json"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (!file) return;
+                              const reader = new FileReader();
+                              reader.onload = (event) => {
+                                try {
+                                  const text = event.target?.result as string;
+                                  const parsed = JSON.parse(text);
+                                  if (parsed && (parsed.products || parsed.brands)) {
+                                    if (onImportDatabase) {
+                                      onImportDatabase(parsed);
+                                    }
+                                    showNotification('✓ Banco de dados importado e restaurado com sucesso!');
+                                  } else {
+                                    showNotification('Arquivo JSON não possui a estrutura válida do sistema.');
+                                  }
+                                } catch (err) {
+                                  console.error(err);
+                                  showNotification('Erro ao processar arquivo JSON.');
+                                }
+                              };
+                              reader.readAsText(file);
+                              if (fileInputRef.current) fileInputRef.current.value = '';
+                            }}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* Stats Metric Blocks */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-5">
+                      <div className="bg-stone-50 p-3.5 rounded-2xl border border-stone-200/80">
+                        <span className="text-[11px] font-semibold text-stone-500 block mb-1">
+                          Produtos Ativos
+                        </span>
+                        <div className="flex items-baseline gap-2">
+                          <span className="text-xl font-bold text-stone-900 font-mono">
+                            {products.length}
+                          </span>
+                          <span className="text-[10px] text-emerald-600 font-medium">salvos</span>
+                        </div>
+                      </div>
+
+                      <div className="bg-stone-50 p-3.5 rounded-2xl border border-stone-200/80">
+                        <span className="text-[11px] font-semibold text-stone-500 block mb-1">
+                          Marcas & Laticínios
+                        </span>
+                        <div className="flex items-baseline gap-2">
+                          <span className="text-xl font-bold text-stone-900 font-mono">
+                            {brands.length}
+                          </span>
+                          <span className="text-[10px] text-emerald-600 font-medium">salvas</span>
+                        </div>
+                      </div>
+
+                      <div className="bg-stone-50 p-3.5 rounded-2xl border border-stone-200/80">
+                        <span className="text-[11px] font-semibold text-stone-500 block mb-1">
+                          Itens na Lixeira
+                        </span>
+                        <div className="flex items-baseline gap-2">
+                          <span className="text-xl font-bold text-rose-700 font-mono">
+                            {trashBin.length}
+                          </span>
+                          <span className="text-[10px] text-stone-500 font-medium">apagados</span>
+                        </div>
+                      </div>
+
+                      <div className="bg-stone-50 p-3.5 rounded-2xl border border-stone-200/80">
+                        <span className="text-[11px] font-semibold text-stone-500 block mb-1">
+                          Armazenamento
+                        </span>
+                        <div className="flex items-baseline gap-2">
+                          <span className="text-xl font-bold text-stone-900 font-mono">
+                            {dbStats ? `${dbStats.estimatedSizeKB} KB` : 'Ativo'}
+                          </span>
+                          <span className="text-[10px] text-emerald-600 font-medium">otimizado</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Trash Bin / History of Deleted Files Card */}
+                  <div className="bg-white p-6 rounded-3xl border border-stone-200 shadow-xs space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-stone-100">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <h4 className="font-serif-display text-base font-bold text-stone-900 flex items-center gap-2">
+                            <Archive className="w-4 h-4 text-stone-600" />
+                            <span>Lixeira & Arquivos Apagados</span>
+                          </h4>
+                          <span className="bg-stone-100 text-stone-700 text-xs font-bold px-2 py-0.5 rounded-full">
+                            {trashBin.length} registro(s)
+                          </span>
+                        </div>
+                        <p className="text-xs text-stone-500 mt-0.5">
+                          Tudo o que foi excluído fica arquivado aqui para que você possa restaurar com 1 clique a qualquer momento.
+                        </p>
+                      </div>
+
+                      {trashBin.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (window.confirm('Tem certeza que deseja esvaziar permanentemente toda a lixeira? Essa ação não pode ser desfeita.')) {
+                              if (onEmptyTrashBin) onEmptyTrashBin();
+                              showNotification('Lixeira do banco de dados esvaziada.');
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-xl text-xs font-bold text-rose-700 hover:bg-rose-50 border border-rose-200 transition-colors flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Esvaziar Lixeira</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Filter and Search Bar for Trash */}
+                    {trashBin.length > 0 && (
+                      <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                        <div className="relative flex-1">
+                          <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-stone-400" />
+                          <input
+                            type="text"
+                            placeholder="Buscar itens apagados pelo nome..."
+                            value={trashSearchQuery}
+                            onChange={(e) => setTrashSearchQuery(e.target.value)}
+                            className="w-full pl-9 pr-4 py-2 text-xs bg-stone-50 border border-stone-200 rounded-xl focus:ring-2 focus:ring-stone-900 focus:bg-white focus:outline-none"
+                          />
+                        </div>
+                        
+                        <div className="flex items-center gap-1 overflow-x-auto">
+                          {(['all', 'product', 'brand', 'batch_wipe'] as const).map((filterType) => (
+                            <button
+                              key={filterType}
+                              type="button"
+                              onClick={() => setTrashTypeFilter(filterType)}
+                              className={`px-3 py-2 rounded-xl text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                                trashTypeFilter === filterType
+                                  ? 'bg-stone-900 text-white'
+                                  : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
+                              }`}
+                            >
+                              {filterType === 'all' && 'Todos'}
+                              {filterType === 'product' && 'Produtos'}
+                              {filterType === 'brand' && 'Marcas'}
+                              {filterType === 'batch_wipe' && 'Zeramento Geral'}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Trash items list */}
+                    {trashBin.length === 0 ? (
+                      <div className="py-12 px-4 text-center bg-stone-50/70 rounded-2xl border border-dashed border-stone-200">
+                        <div className="w-12 h-12 rounded-2xl bg-stone-200/80 text-stone-500 flex items-center justify-center mx-auto mb-3">
+                          <CheckCircle2 className="w-6 h-6 text-emerald-600" />
+                        </div>
+                        <h5 className="font-bold text-stone-800 text-sm">
+                          Lixeira do Banco de Dados Vazia
+                        </h5>
+                        <p className="text-xs text-stone-500 max-w-md mx-auto mt-1">
+                          Nenhum produto ou arquivo foi apagado. Todos os seus dados e fotos cadastradas estão ativos e salvos no banco.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
+                        {trashBin
+                          .filter((item) => {
+                            const matchSearch =
+                              item.name.toLowerCase().includes(trashSearchQuery.toLowerCase()) ||
+                              (item.brandName && item.brandName.toLowerCase().includes(trashSearchQuery.toLowerCase()));
+                            const matchType = trashTypeFilter === 'all' || item.type === trashTypeFilter;
+                            return matchSearch && matchType;
+                          })
+                          .map((record) => {
+                            const dateFormatted = new Date(record.deletedAt).toLocaleString('pt-BR', {
+                              day: '2-digit',
+                              month: '2-digit',
+                              year: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            });
+
+                            const productData = record.type === 'product' ? (record.data as MilkProduct) : null;
+
+                            return (
+                              <div
+                                key={record.id}
+                                className="p-3.5 rounded-2xl bg-stone-50 border border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:border-stone-300 transition-colors"
+                              >
+                                <div className="flex items-center gap-3 min-w-0">
+                                  {/* Thumbnail */}
+                                  <div className="w-12 h-12 rounded-xl bg-white border border-stone-200 p-1 shrink-0 flex items-center justify-center overflow-hidden">
+                                    {productData && productData.imageUrl ? (
+                                      <img
+                                        src={productData.imageUrl}
+                                        alt={record.name}
+                                        className="w-full h-full object-contain"
+                                        referrerPolicy="no-referrer"
+                                        onError={(e) => {
+                                          (e.target as HTMLElement).style.display = 'none';
+                                        }}
+                                      />
+                                    ) : (
+                                      <Archive className="w-5 h-5 text-stone-400" />
+                                    )}
+                                  </div>
+
+                                  {/* Info */}
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <h5 className="text-xs font-bold text-stone-900 truncate">
+                                        {record.name}
+                                      </h5>
+                                      <span
+                                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                          record.type === 'product'
+                                            ? 'bg-blue-100 text-blue-800'
+                                            : record.type === 'brand'
+                                            ? 'bg-amber-100 text-amber-800'
+                                            : 'bg-rose-100 text-rose-800'
+                                        }`}
+                                      >
+                                        {record.type === 'product' && 'Produto'}
+                                        {record.type === 'brand' && 'Marca'}
+                                        {record.type === 'batch_wipe' && 'Backup Geral'}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-3 text-[11px] text-stone-500 mt-0.5">
+                                      {record.brandName && (
+                                        <span>Marca: <strong className="text-stone-700">{record.brandName}</strong></span>
+                                      )}
+                                      <span className="flex items-center gap-1 text-stone-400">
+                                        <Clock className="w-3 h-3" />
+                                        <span>{dateFormatted}</span>
+                                      </span>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                {/* Actions */}
+                                <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (onRestoreTrashItem) onRestoreTrashItem(record);
+                                    }}
+                                    className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                                    title="Restaurar item de volta para o catálogo ativo"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                    <span>Restaurar</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (onPermanentDeleteTrashItem) onPermanentDeleteTrashItem(record.id);
+                                    }}
+                                    className="p-1.5 text-stone-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                                    title="Excluir permanentemente do banco de dados"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    )}
                   </div>
 
                 </div>

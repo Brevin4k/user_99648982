@@ -4,8 +4,23 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { MilkProduct, CartItem, MilkBrandInfo, SiteSettings } from './types';
+import { MilkProduct, CartItem, MilkBrandInfo, SiteSettings, DeletedItemRecord, DatabaseBackupInfo } from './types';
 import { MILK_PRODUCTS, MILK_BRANDS } from './data/products';
+import {
+  dbGetProducts,
+  dbGetBrands,
+  dbSaveProduct,
+  dbBulkSaveProducts,
+  dbDeleteProduct,
+  dbSaveBrand,
+  dbBulkSaveBrands,
+  dbDeleteBrand,
+  dbGetTrashBin,
+  dbSaveTrashRecord,
+  dbPermanentDeleteTrashItem,
+  dbEmptyTrashBin,
+  dbArchiveAndWipeAll,
+} from './services/db';
 
 // Components
 import { Navbar } from './components/Navbar';
@@ -28,13 +43,13 @@ const DEFAULT_SETTINGS: SiteSettings = {
 };
 
 export default function App() {
-  // Brands dataset with local storage persistence
+  // Brands dataset with local storage & IndexedDB persistence
   const [brands, setBrands] = useState<MilkBrandInfo[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY_BRANDS);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed)) {
           return parsed;
         }
       }
@@ -44,13 +59,13 @@ export default function App() {
     return MILK_BRANDS;
   });
 
-  // Products dataset with local storage persistence
+  // Products dataset with local storage & IndexedDB persistence
   const [products, setProducts] = useState<MilkProduct[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY_PRODUCTS);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed)) {
           return parsed;
         }
       }
@@ -59,6 +74,9 @@ export default function App() {
     }
     return MILK_PRODUCTS;
   });
+
+  // Trash Bin / Audit log of deleted items
+  const [trashBin, setTrashBin] = useState<DeletedItemRecord[]>([]);
 
   // Site Settings with local storage persistence
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(() => {
@@ -90,19 +108,40 @@ export default function App() {
   // Toast Notification state
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Sync products to local storage whenever they change
+  // Load from IndexedDB on startup
+  useEffect(() => {
+    async function loadFromDB() {
+      try {
+        const [dbProds, dbBrds, dbTrash] = await Promise.all([
+          dbGetProducts(),
+          dbGetBrands(),
+          dbGetTrashBin(),
+        ]);
+        if (dbTrash && Array.isArray(dbTrash)) {
+          setTrashBin(dbTrash);
+        }
+      } catch (err) {
+        console.error('Error loading initial data from DB:', err);
+      }
+    }
+    loadFromDB();
+  }, []);
+
+  // Sync products to local storage and IndexedDB whenever they change
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY_PRODUCTS, JSON.stringify(products));
+      dbBulkSaveProducts(products);
     } catch (e) {
       console.error('Error saving products:', e);
     }
   }, [products]);
 
-  // Sync brands to local storage whenever they change
+  // Sync brands to local storage and IndexedDB whenever they change
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY_BRANDS, JSON.stringify(brands));
+      dbBulkSaveBrands(brands);
     } catch (e) {
       console.error('Error saving brands:', e);
     }
@@ -127,6 +166,7 @@ export default function App() {
   // Admin handlers for Products
   const handleAddProduct = (newProduct: MilkProduct) => {
     setProducts((prev) => [newProduct, ...prev]);
+    dbSaveProduct(newProduct);
     showToast(`✓ Produto "${newProduct.shortName}" cadastrado no catálogo!`);
   };
 
@@ -134,10 +174,18 @@ export default function App() {
     setProducts((prev) =>
       prev.map((p) => (p.id === updatedProduct.id ? updatedProduct : p))
     );
+    dbSaveProduct(updatedProduct);
     showToast(`✓ Produto "${updatedProduct.shortName}" atualizado com sucesso!`);
   };
 
   const handleDeleteProduct = (productId: string) => {
+    const productToDelete = products.find((p) => p.id === productId);
+    if (productToDelete) {
+      dbDeleteProduct(productToDelete).then((trashRecord) => {
+        setTrashBin((prev) => [trashRecord, ...prev.filter((i) => i.id !== trashRecord.id)]);
+      });
+    }
+
     setProducts((prev) => prev.filter((p) => p.id !== productId));
     // Also remove from cart if present
     setCart((prev) => {
@@ -148,12 +196,13 @@ export default function App() {
       }
       return prev;
     });
-    showToast('Produto excluído do catálogo.');
+    showToast('🗑️ Produto movido para a Lixeira do Banco de Dados.');
   };
 
   // Admin handlers for Brands
   const handleAddBrand = (newBrand: MilkBrandInfo) => {
     setBrands((prev) => [...prev, newBrand]);
+    dbSaveBrand(newBrand);
     showToast(`✓ Marca "${newBrand.name}" cadastrada!`);
   };
 
@@ -161,6 +210,7 @@ export default function App() {
     setBrands((prev) =>
       prev.map((b) => (b.id === updatedBrand.id ? updatedBrand : b))
     );
+    dbSaveBrand(updatedBrand);
     // Also update brand names in existing products for this brand
     setProducts((prevProducts) =>
       prevProducts.map((p) => {
@@ -174,8 +224,87 @@ export default function App() {
   };
 
   const handleDeleteBrand = (brandId: string) => {
+    const brandToDelete = brands.find((b) => b.id === brandId);
+    const relatedProducts = products.filter((p) => p.brandId === brandId || p.category === brandId);
+    if (brandToDelete) {
+      dbDeleteBrand(brandToDelete, relatedProducts).then((trashRecord) => {
+        setTrashBin((prev) => [trashRecord, ...prev.filter((i) => i.id !== trashRecord.id)]);
+      });
+    }
+
     setBrands((prev) => prev.filter((b) => b.id !== brandId));
-    showToast('Marca removida do catálogo.');
+    showToast('🗑️ Marca movida para a Lixeira do Banco de Dados.');
+  };
+
+  // Trash Bin Handlers
+  const handleRestoreTrashItem = (record: DeletedItemRecord) => {
+    if (record.type === 'product' && record.data) {
+      const restoredProduct = record.data as MilkProduct;
+      setProducts((prev) => {
+        if (prev.some((p) => p.id === restoredProduct.id)) return prev;
+        return [restoredProduct, ...prev];
+      });
+      dbSaveProduct(restoredProduct);
+      dbPermanentDeleteTrashItem(record.id);
+      setTrashBin((prev) => prev.filter((i) => i.id !== record.id));
+      showToast(`✓ Produto "${record.name}" restaurado no catálogo!`);
+    } else if (record.type === 'brand' && record.data) {
+      const { brand, associatedProducts } = record.data;
+      if (brand) {
+        setBrands((prev) => {
+          if (prev.some((b) => b.id === brand.id)) return prev;
+          return [...prev, brand];
+        });
+        dbSaveBrand(brand);
+      }
+      if (associatedProducts && Array.isArray(associatedProducts) && associatedProducts.length > 0) {
+        setProducts((prev) => {
+          const newItems = associatedProducts.filter((ap) => !prev.some((p) => p.id === ap.id));
+          return [...newItems, ...prev];
+        });
+      }
+      dbPermanentDeleteTrashItem(record.id);
+      setTrashBin((prev) => prev.filter((i) => i.id !== record.id));
+      showToast(`✓ Marca "${record.name}" restaurada com sucesso!`);
+    } else if (record.type === 'batch_wipe' && record.data) {
+      const { products: wipeProds, brands: wipeBrands } = record.data;
+      if (Array.isArray(wipeProds)) setProducts(wipeProds);
+      if (Array.isArray(wipeBrands)) setBrands(wipeBrands);
+      dbPermanentDeleteTrashItem(record.id);
+      setTrashBin((prev) => prev.filter((i) => i.id !== record.id));
+      showToast(`✓ Catálogo completo restaurado do backup!`);
+    }
+  };
+
+  const handlePermanentDeleteTrashItem = (recordId: string) => {
+    dbPermanentDeleteTrashItem(recordId);
+    setTrashBin((prev) => prev.filter((i) => i.id !== recordId));
+    showToast('Item excluído permanentemente do banco de dados.');
+  };
+
+  const handleEmptyTrashBin = () => {
+    dbEmptyTrashBin();
+    setTrashBin([]);
+    showToast('Lixeira do banco de dados esvaziada.');
+  };
+
+  const handleImportDatabase = (backup: DatabaseBackupInfo) => {
+    if (backup.products && Array.isArray(backup.products)) {
+      setProducts(backup.products);
+    }
+    if (backup.brands && Array.isArray(backup.brands)) {
+      setBrands(backup.brands);
+    }
+    if (backup.siteSettings) {
+      setSiteSettings(backup.siteSettings);
+    }
+    if (backup.trashBin && Array.isArray(backup.trashBin)) {
+      setTrashBin(backup.trashBin);
+      for (const t of backup.trashBin) {
+        dbSaveTrashRecord(t);
+      }
+    }
+    showToast('✓ Banco de dados importado e sincronizado com sucesso!');
   };
 
   // Admin handler for Site Settings
@@ -192,6 +321,8 @@ export default function App() {
       localStorage.removeItem(STORAGE_KEY_PRODUCTS);
       localStorage.removeItem(STORAGE_KEY_BRANDS);
       localStorage.removeItem(STORAGE_KEY_SETTINGS);
+      dbBulkSaveProducts(MILK_PRODUCTS);
+      dbBulkSaveBrands(MILK_BRANDS);
     } catch (e) {
       console.error(e);
     }
@@ -199,6 +330,11 @@ export default function App() {
   };
 
   const handleClearAll = () => {
+    // Save snapshot in trash bin before wiping
+    dbArchiveAndWipeAll(products, brands).then((trashRecord) => {
+      setTrashBin((prev) => [trashRecord, ...prev.filter((i) => i.id !== trashRecord.id)]);
+    });
+
     setProducts([]);
     setBrands([]);
     setCart({});
@@ -209,7 +345,7 @@ export default function App() {
     } catch (e) {
       console.error(e);
     }
-    showToast('🗑️ Tudo foi zerado! Catálogo, marcas e carrinho foram limpos.');
+    showToast('🗑️ Catálogo zerado! Arquivos arquivados com segurança na Lixeira do Banco.');
   };
 
   // Convert cart map to full CartItem array
@@ -322,6 +458,11 @@ export default function App() {
         onUpdateSiteSettings={handleUpdateSiteSettings}
         onResetToDefault={handleResetToDefault}
         onClearAll={handleClearAll}
+        trashBin={trashBin}
+        onRestoreTrashItem={handleRestoreTrashItem}
+        onPermanentDeleteTrashItem={handlePermanentDeleteTrashItem}
+        onEmptyTrashBin={handleEmptyTrashBin}
+        onImportDatabase={handleImportDatabase}
       />
 
       {/* Product Detail Modal */}

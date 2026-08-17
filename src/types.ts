@@ -70,6 +70,29 @@ export interface CartItem {
   quantity: number;
 }
 
+export interface DeletedItemRecord {
+  id: string;
+  originalId: string;
+  type: 'product' | 'brand' | 'media' | 'batch_wipe';
+  name: string;
+  subtitle?: string;
+  deletedAt: string;
+  data: any;
+  imageUrl?: string;
+}
+
+export interface DatabaseBackupInfo {
+  version: string;
+  createdAt: string;
+  productsCount: number;
+  brandsCount: number;
+  deletedCount: number;
+  siteSettings: SiteSettings;
+  products: MilkProduct[];
+  brands: MilkBrandInfo[];
+  trashBin: DeletedItemRecord[];
+}
+
 export interface Recipe {
   id: string;
   title: string;
